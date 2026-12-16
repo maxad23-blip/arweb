@@ -1,0 +1,1512 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+  <meta name="theme-color" content="#05080d" />
+  <title>Auto AR — сканер автомобиля</title>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.17.0/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/deeplab@0.2.1/dist/deeplab.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <style>
+@import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap');
+
+:root {
+  --night: #05080d;
+  --panel: rgba(7, 13, 20, 0.86);
+  --line: rgba(230, 242, 255, 0.22);
+  --line-bright: rgba(238, 247, 255, 0.8);
+  --white: #f4f8fc;
+  --muted: #a2afbc;
+  --cyan: #bcecff;
+  --cyan-strong: #72d5ff;
+  --green: #8bf5be;
+  --warning: #ffd98a;
+  --danger: #ff6b6b;
+  --ok: #4ade80;
+  --neon: 0 0 10px rgba(188,236,255,.55), 0 0 26px rgba(114,213,255,.35);
+}
+* { box-sizing: border-box; }
+html, body { width: 100%; height: 100%; margin: 0; }
+body {
+  overflow: hidden;
+  color: var(--white);
+  background: var(--night);
+  font-family: 'Manrope', system-ui, sans-serif;
+  text-shadow: 0 0 10px rgba(188,236,255,.35);
+}
+button { font: inherit; }
+
+.app-shell, .scanner { width: 100%; height: 100%; }
+.scanner { position: relative; isolation: isolate; overflow: hidden; background: #081018; }
+
+#camera {
+  position: absolute;
+  z-index: -3;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: saturate(.72) contrast(1.05) brightness(.72);
+}
+.camera-shade {
+  position: absolute;
+  z-index: -2;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(180deg, rgba(2,6,11,.88) 0%, rgba(4,8,12,.18) 31%, rgba(4,8,12,.06) 58%, rgba(3,7,12,.96) 100%),
+    radial-gradient(circle at 50% 45%, transparent 22%, rgba(1,4,8,.36) 100%);
+}
+#overlay {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.topbar, .bottom-bar, .scan-meta, .scanner-heading, .scan-hint,
+.detail-card, .vehicle-card, .plate-bar {
+  position: absolute;
+  z-index: 3;
+}
+
+.topbar {
+  top: max(16px, env(safe-area-inset-top));
+  left: clamp(14px, 4vw, 52px);
+  right: clamp(14px, 4vw, 52px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: clamp(8px, 2vw, 20px);
+}
+.topbar-right { display: flex; align-items: center; gap: clamp(6px, 1.5vw, 10px); }
+
+.brand-lockup { display: flex; align-items: center; gap: clamp(8px, 1.5vw, 12px); min-width: 0; }
+.brand-lockup strong {
+  display: block;
+  font-size: clamp(11px, 2.6vw, 13px);
+  letter-spacing: .18em;
+  font-weight: 800;
+  color: #fff;
+  text-shadow: var(--neon);
+  white-space: nowrap;
+}
+.brand-lockup small {
+  display: block;
+  margin-top: 2px;
+  color: var(--cyan);
+  font: clamp(8px, 2vw, 10px) 'DM Mono', monospace;
+  letter-spacing: .14em;
+  text-shadow: 0 0 8px rgba(188,236,255,.5);
+  white-space: nowrap;
+}
+.brand-mark { display: grid; gap: 3px; width: clamp(18px, 4vw, 22px); flex-shrink: 0; }
+.brand-mark span { display: block; height: 3px; background: var(--white); box-shadow: 0 0 12px rgba(188,236,255,.9); }
+.brand-mark span:nth-child(1) { width: 55%; }
+.brand-mark span:nth-child(2) { width: 80%; }
+.brand-mark span:nth-child(3) { width: 100%; }
+
+.status-pill, .scan-meta, .live-tag {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: clamp(8px, 2vw, 10px) 'DM Mono', monospace;
+  letter-spacing: .09em;
+}
+.status-pill {
+  padding: clamp(7px, 1.6vw, 10px) clamp(10px, 2.4vw, 13px);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--cyan);
+  background: rgba(5,10,16,.6);
+  backdrop-filter: blur(14px);
+  text-shadow: 0 0 8px rgba(188,236,255,.4);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 44vw;
+}
+.status-dot, .live-tag i {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--warning);
+  box-shadow: 0 0 13px var(--warning);
+  flex-shrink: 0;
+}
+.status-pill.ready .status-dot, .live-tag i { background: var(--green); box-shadow: 0 0 13px var(--green); }
+.status-pill.active .status-dot { background: var(--cyan-strong); box-shadow: 0 0 15px var(--cyan-strong); animation: blink 1.1s ease-in-out infinite; }
+
+.admin-open {
+  height: clamp(34px, 8vw, 40px);
+  padding: 0 clamp(10px, 2.6vw, 14px);
+  border-radius: 999px;
+  border: 1px solid rgba(188,236,255,.7);
+  background: rgba(10,21,30,.78);
+  color: var(--cyan);
+  font: 700 clamp(10px, 2.4vw, 12px) 'DM Mono', monospace;
+  letter-spacing: .12em;
+  cursor: pointer;
+  backdrop-filter: blur(14px);
+  box-shadow: 0 0 16px rgba(114,213,255,.45), inset 0 0 12px rgba(188,236,255,.12);
+  transition: transform .2s ease, box-shadow .2s ease;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  text-shadow: 0 0 8px rgba(188,236,255,.7);
+}
+.admin-open:hover { transform: scale(1.06); box-shadow: 0 0 24px rgba(114,213,255,.8), inset 0 0 14px rgba(188,236,255,.2); }
+
+.plate-bar {
+  top: calc(max(16px, env(safe-area-inset-top)) + clamp(46px, 11vw, 58px));
+  left: clamp(14px, 4vw, 52px);
+  right: clamp(14px, 4vw, 52px);
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 4px 0;
+  scrollbar-width: none;
+}
+.plate-bar::-webkit-scrollbar { display: none; }
+.plate-chip {
+  background: rgba(12,15,22,.78);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(188,236,255,.28);
+  color: #fff;
+  border-radius: 999px;
+  padding: clamp(5px, 1.4vw, 6px) clamp(10px, 2.4vw, 12px);
+  font-size: clamp(10px, 2.6vw, 12px);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  font-family: 'DM Mono', monospace;
+  text-shadow: 0 0 8px rgba(188,236,255,.4);
+}
+.plate-chip.active {
+  background: #fff;
+  color: #090b10;
+  border-color: #fff;
+  box-shadow: 0 0 14px rgba(255,255,255,.75);
+  text-shadow: none;
+}
+
+.scanner-heading {
+  top: clamp(13%, 16vh, 19%);
+  left: clamp(14px, 7vw, 102px);
+  right: clamp(14px, 7vw, 102px);
+  max-width: min(440px, 86vw);
+}
+.eyebrow {
+  color: var(--cyan-strong);
+  font: clamp(8px, 2vw, 10px) 'DM Mono', monospace;
+  letter-spacing: .18em;
+  text-shadow: 0 0 10px rgba(114,213,255,.8);
+}
+.scanner-heading h1 {
+  margin: clamp(10px, 2vh, 16px) 0 0;
+  font-size: clamp(24px, 7vw, 64px);
+  line-height: 1.04;
+  letter-spacing: -.05em;
+  color: #ffffff;
+  text-shadow: 0 0 18px rgba(188,236,255,.9), 0 0 44px rgba(114,213,255,.55), 0 0 80px rgba(114,213,255,.3);
+}
+.scanner-heading h1 em {
+  color: var(--cyan);
+  font-style: normal;
+  font-weight: 500;
+  text-shadow: 0 0 22px rgba(188,236,255,1), 0 0 52px rgba(114,213,255,.7);
+}
+
+.scan-meta {
+  top: clamp(13%, 16vh, 19%);
+  right: clamp(14px, 7vw, 102px);
+  flex-direction: column;
+  align-items: flex-end;
+  color: var(--muted);
+  text-shadow: 0 0 8px rgba(188,236,255,.35);
+}
+.scan-meta span { display: flex; align-items: center; gap: 7px; }
+.scan-meta b { color: var(--cyan); font-weight: 500; text-shadow: 0 0 10px rgba(188,236,255,.7); }
+.signal-icon, .layers-icon { position: relative; display: inline-block; width: 13px; height: 12px; }
+.signal-icon::before {
+  content: ''; position: absolute; right: 0; bottom: 0;
+  width: 3px; height: 4px; background: var(--cyan-strong);
+  box-shadow: -5px -2px 0 var(--cyan-strong), -10px -5px 0 var(--cyan-strong);
+}
+.layers-icon { border: 1px solid var(--cyan-strong); transform: skewY(-28deg); opacity: .8; }
+
+.scan-hint {
+  top: 44%;
+  left: 50%;
+  display: grid;
+  gap: 8px;
+  min-width: min(235px, 70vw);
+  color: #fff;
+  text-align: center;
+  transform: translate(-50%, -50%);
+  transition: opacity .35s ease, transform .35s ease;
+  text-shadow: var(--neon);
+}
+.scan-hint small { color: var(--cyan); font-size: clamp(9px, 2.4vw, 11px); text-shadow: 0 0 8px rgba(188,236,255,.5); }
+.hint-corners {
+  position: absolute;
+  inset: -20px -26px;
+  border: 1px solid rgba(217,242,255,.28);
+  clip-path: polygon(0 0, 22px 0, 22px 1px, 1px 1px, 1px 22px, 0 22px, 0 0, 100% 0, 100% 22px, calc(100% - 1px) 22px, calc(100% - 1px) 1px, calc(100% - 22px) 1px, calc(100% - 22px) 0, 0 0, 0 100%, 22px 100%, 22px calc(100% - 1px), 1px calc(100% - 1px), 1px calc(100% - 22px), 0 calc(100% - 22px), 0 100%, 100% 100%, 100% calc(100% - 22px), calc(100% - 1px) calc(100% - 22px), calc(100% - 1px) calc(100% - 1px), calc(100% - 22px) calc(100% - 1px), calc(100% - 22px) 100%);
+  animation: hintPulse 2s ease-in-out infinite;
+}
+
+.vehicle-card, .detail-card {
+  right: clamp(14px, 4vw, 52px);
+  bottom: max(clamp(84px, 12vh, 100px), calc(env(safe-area-inset-bottom) + 84px));
+  width: min(370px, calc(100vw - 28px));
+  padding: clamp(14px, 3vw, 20px);
+  border: 1px solid rgba(211,242,255,.28);
+  border-radius: 18px;
+  background: var(--panel);
+  box-shadow: 0 18px 55px rgba(0,0,0,.4), inset 0 1px 0 rgba(255,255,255,.08), 0 0 30px rgba(114,213,255,.12);
+  backdrop-filter: blur(18px);
+}
+.vehicle-card-topline {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--muted);
+  font: clamp(8px, 2vw, 9px) 'DM Mono', monospace;
+  letter-spacing: .1em;
+}
+.live-tag { color: var(--green); text-shadow: 0 0 8px rgba(139,245,190,.6); }
+.vehicle-card h2, .detail-card h2 {
+  margin: 12px 0 5px;
+  font-size: clamp(16px, 4.4vw, 21px);
+  letter-spacing: -.04em;
+  color: #fff;
+  text-shadow: var(--neon);
+}
+.vehicle-card p { margin: 0; color: var(--cyan); font-size: clamp(11px, 2.8vw, 12px); line-height: 1.55; text-shadow: 0 0 8px rgba(188,236,255,.35); }
+.vehicle-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.vehicle-stats div { display: grid; gap: 4px; }
+.vehicle-stats b { font: clamp(13px, 3.6vw, 17px) 'DM Mono', monospace; color: var(--cyan); text-shadow: 0 0 10px rgba(188,236,255,.7); }
+.vehicle-stats span { color: var(--muted); font-size: clamp(8px, 2vw, 9px); }
+
+.detail-card { left: clamp(14px, 4vw, 52px); right: auto; }
+.detail-card h2 { margin-top: 8px; }
+.detail-kicker { color: var(--cyan-strong); font: clamp(8px, 2vw, 9px) 'DM Mono', monospace; letter-spacing: .12em; text-shadow: 0 0 8px rgba(114,213,255,.6); }
+.detail-lines { display: grid; gap: 8px; margin-top: 14px; }
+.detail-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 15px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+  color: var(--cyan);
+  font-size: clamp(11px, 2.8vw, 12px);
+  text-shadow: 0 0 6px rgba(188,236,255,.3);
+}
+.detail-line strong { color: #fff; font-weight: 600; text-align: right; text-shadow: 0 0 8px rgba(188,236,255,.5); }
+.close-button {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 28px;
+  height: 28px;
+  color: var(--cyan);
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: rgba(5,10,16,.5);
+  cursor: pointer;
+  text-shadow: 0 0 8px rgba(188,236,255,.5);
+}
+
+.bottom-bar {
+  right: clamp(14px, 4vw, 52px);
+  bottom: max(18px, env(safe-area-inset-bottom));
+  left: clamp(14px, 4vw, 52px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: clamp(10px, 2vw, 18px);
+}
+.bottom-control {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  min-width: 54px;
+  padding: 0;
+  color: var(--cyan);
+  border: 0;
+  background: transparent;
+  font: clamp(8px, 2vw, 9px) 'DM Mono', monospace;
+  letter-spacing: .08em;
+  cursor: pointer;
+  text-shadow: 0 0 8px rgba(188,236,255,.45);
+}
+.bottom-control:hover { color: #fff; }
+.control-icon {
+  position: relative;
+  display: block;
+  width: 19px;
+  height: 19px;
+  border: 1px solid currentColor;
+  border-radius: 5px;
+}
+.camera-icon::after { content: ''; position: absolute; inset: 4px; border: 1px solid currentColor; border-radius: 50%; }
+.reset-icon { border: 0; border-top: 1px solid currentColor; border-radius: 50%; transform: rotate(-35deg); }
+.reset-icon::before { content: ''; position: absolute; top: -4px; left: 0; border: 4px solid transparent; border-right-color: currentColor; transform: rotate(30deg); }
+.scan-progress { flex: 1; max-width: 230px; height: 2px; overflow: hidden; background: rgba(225,242,255,.16); }
+.scan-progress span { display: block; width: 18%; height: 100%; background: var(--cyan); box-shadow: 0 0 10px var(--cyan); transition: width .3s ease; }
+
+.permission-panel {
+  position: absolute;
+  z-index: 5;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  padding: 28px;
+  text-align: center;
+  background: rgba(3,8,13,.94);
+  backdrop-filter: blur(18px);
+}
+.permission-panel[hidden], .vehicle-card[hidden], .detail-card[hidden] { display: none; }
+.permission-symbol {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  margin-bottom: 25px;
+  border: 1px solid var(--line-bright);
+  border-radius: 50%;
+  box-shadow: 0 0 35px rgba(188,236,255,.2);
+}
+.permission-symbol span { width: 20px; height: 15px; border: 1px solid var(--cyan); border-radius: 3px; box-shadow: 0 0 14px var(--cyan); }
+.permission-panel h2 {
+  margin: 14px 0 10px;
+  font-size: clamp(22px, 6vw, 38px);
+  line-height: 1.05;
+  letter-spacing: -.05em;
+  color: #fff;
+  text-shadow: var(--neon);
+}
+.permission-panel p { max-width: 360px; margin: 0; color: var(--cyan); font-size: clamp(12px, 3vw, 13px); line-height: 1.6; text-shadow: 0 0 8px rgba(188,236,255,.35); }
+.primary-button {
+  margin-top: 26px;
+  padding: 13px 22px;
+  color: var(--night);
+  border: 0;
+  border-radius: 999px;
+  background: var(--cyan);
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: 0 0 25px rgba(188,236,255,.4);
+  text-shadow: none;
+}
+.permission-error { min-height: 18px; margin-top: 12px; color: #ffb7a9; font-size: 11px; }
+
+.is-detected .scanner-heading,
+.is-detected .scan-hint { opacity: 0; pointer-events: none; transform: translateY(-8px); }
+.is-detected .scan-meta { opacity: .8; }
+
+@keyframes blink { 50% { opacity: .35; } }
+@keyframes hintPulse { 50% { opacity: .45; transform: scale(1.03); } }
+
+.admin-screen {
+  position: fixed;
+  inset: 0;
+  overflow-y: auto;
+  padding: 20px 16px 48px;
+  background: var(--night);
+  z-index: 10;
+}
+.admin-screen[hidden] { display: none; }
+.admin-container { max-width: 560px; margin: 0 auto; }
+.admin-topnav { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; gap: 8px; }
+.admin-topnav h1 { font-size: clamp(18px, 5vw, 22px); margin: 0; color: #fff; text-shadow: var(--neon); }
+.admin-actions { display: flex; gap: 6px; }
+.admin-card {
+  background: #131722;
+  border: 1px solid #262d3d;
+  border-radius: 14px;
+  padding: 14px;
+  margin: 10px 0;
+  box-shadow: 0 0 22px rgba(114,213,255,.08);
+}
+.admin-card[hidden] { display: none; }
+.admin-card h2 { font-size: 17px; margin: 0 0 8px; color: #fff; }
+input, textarea {
+  width: 100%;
+  padding: 12px 14px;
+  margin: 6px 0;
+  border-radius: 11px;
+  font-size: 15px;
+  background: #131722;
+  color: var(--white);
+  border: 1px solid #262d3d;
+  font-family: inherit;
+}
+textarea { resize: vertical; }
+.ui-btn {
+  width: 100%;
+  padding: 12px 14px;
+  margin: 6px 0;
+  border-radius: 11px;
+  font-size: 15px;
+  background: #2f81f7;
+  color: #fff;
+  border: 0;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ui-btn.ghost { background: transparent; color: var(--white); border: 1px solid #2d3548; }
+.ui-btn.danger { background: transparent; color: var(--danger); border: 1px solid var(--danger); }
+.btn-row { display: flex; gap: 8px; margin-top: 10px; }
+.btn-row button { margin: 0; }
+.muted { color: var(--muted); font-size: 13px; }
+.error-msg { color: var(--danger); font-size: 13px; min-height: 18px; margin-top: 6px; }
+
+@media (max-width: 620px) {
+  .topbar { align-items: flex-start; }
+  .status-pill { max-width: 40vw; font-size: 8px; }
+  .scanner-heading { top: 14%; }
+  .scan-meta { top: 15%; }
+  .vehicle-card, .detail-card {
+    bottom: max(84px, calc(env(safe-area-inset-bottom) + 78px));
+    padding: 14px;
+  }
+  .bottom-bar { gap: 8px; }
+  .scan-progress { max-width: 120px; }
+}
+@media (max-width: 380px) {
+  .brand-lockup small { display: none; }
+  .status-pill { max-width: 34vw; }
+  .scan-meta { display: none; }
+}
+  </style>
+</head>
+
+<body>
+  <main class="app-shell">
+
+    <!-- AR-СКАНЕР -->
+    <section class="scanner" id="scanner" aria-label="AR-сканер автомобиля">
+      <video id="camera" autoplay playsinline muted></video>
+      <div class="camera-shade"></div>
+      <canvas id="overlay" aria-label="Неоновый контур автомобиля"></canvas>
+
+      <header class="topbar">
+        <div class="brand-lockup">
+          <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
+          <div><strong>АВТО AR</strong><small>VISUAL SCANNER</small></div>
+        </div>
+        <div class="topbar-right">
+          <div class="status-pill" id="status-pill">
+            <span class="status-dot" id="status-dot"></span>
+            <span id="status-label">Готов к сканированию</span>
+          </div>
+          <button class="admin-open" id="btn-open-admin" type="button">АДМИН</button>
+        </div>
+      </header>
+
+      <div id="plate-bar" class="plate-bar"></div>
+
+      <div class="scanner-heading">
+        <span class="eyebrow">LIVE VEHICLE MAPPING</span>
+        <h1>Наведите камеру<br /><em>на автомобиль</em></h1>
+      </div>
+
+      <div class="scan-meta">
+        <span><i class="signal-icon"></i><b id="confidence">--</b> точность</span>
+        <span><i class="layers-icon"></i><b id="mode-label">DEEPLAB / MASK</b></span>
+      </div>
+
+      <!-- Центральная кнопка УБРАНА -->
+
+      <aside class="detail-card" id="detail-card" aria-live="polite" hidden>
+        <button class="close-button" id="close-detail" type="button" aria-label="Закрыть карточку">×</button>
+        <span class="detail-kicker">ДЕТАЛЬ АВТОМОБИЛЯ</span>
+        <h2 id="detail-title">Капот и двигатель</h2>
+        <div class="detail-lines" id="detail-lines"></div>
+      </aside>
+
+      <aside class="vehicle-card" id="vehicle-card" aria-live="polite" hidden>
+        <div class="vehicle-card-topline">
+          <span class="live-tag"><i></i> LIVE TRACKING</span>
+          <span id="vehicle-type">ЛЕГКОВОЙ АВТОМОБИЛЬ</span>
+        </div>
+        <h2 id="vehicle-name">Автомобиль обнаружен</h2>
+        <p id="vehicle-subtitle">Контур стабилизирован. Нажмите на точку детали.</p>
+        <div class="vehicle-stats">
+          <div><b id="vehicle-score">--</b><span>уверенность</span></div>
+          <div><b id="vehicle-plate">—</b><span>госномер</span></div>
+          <div><b id="vehicle-points">08</b><span>зоны кузова</span></div>
+        </div>
+      </aside>
+
+      <div class="scan-hint" id="scan-hint">
+        <span class="hint-corners" aria-hidden="true"></span>
+        <span>Сканирование пространства</span>
+        <small>Держите автомобиль в центре кадра</small>
+      </div>
+
+      <footer class="bottom-bar">
+        <button class="bottom-control" id="toggle-camera" type="button">
+          <span class="control-icon camera-icon" aria-hidden="true"></span>
+          <span>Камера</span>
+        </button>
+        <div class="scan-progress" aria-label="Прогресс сканирования"><span id="progress-bar"></span></div>
+        <button class="bottom-control" id="reset-scan" type="button">
+          <span class="control-icon reset-icon" aria-hidden="true"></span>
+          <span>Сбросить</span>
+        </button>
+      </footer>
+
+      <div class="permission-panel" id="permission-panel" hidden>
+        <div class="permission-symbol" aria-hidden="true"><span></span></div>
+        <span class="eyebrow">CAMERA ACCESS</span>
+        <h2>Камера нужна<br />для AR-сканирования</h2>
+        <p>Разрешите доступ к камере, чтобы увидеть контур автомобиля в реальном времени.</p>
+        <button class="primary-button" id="permission-button" type="button">Разрешить доступ</button>
+        <span class="permission-error" id="permission-error"></span>
+      </div>
+    </section>
+
+    <!-- АДМИНКА -->
+    <section class="admin-screen" id="screen-admin-login" hidden>
+      <div class="admin-container">
+        <div class="admin-topnav">
+          <h1>Режим администратора</h1>
+          <button class="ui-btn ghost" id="btn-back-to-ar-1" type="button">← К камере</button>
+        </div>
+        <p class="muted">Отдельный вход для добавления и редактирования автомобилей в базе.</p>
+        <div class="admin-card">
+          <input id="admin-email" type="email" placeholder="Email администратора (admin@auto.ru)" />
+          <input id="admin-pin" type="password" inputmode="numeric" maxlength="6" placeholder="PIN-код (по умолчанию: 1234)" />
+          <button class="ui-btn" id="btn-admin-login" type="button">Войти в панель</button>
+          <p id="login-msg" class="error-msg"></p>
+        </div>
+      </div>
+    </section>
+
+    <section class="admin-screen" id="screen-admin" hidden>
+      <div class="admin-container">
+        <div class="admin-topnav">
+          <div><h1>База автомобилей</h1><div class="muted" id="admin-user-label"></div></div>
+          <div class="admin-actions">
+            <button class="ui-btn ghost" id="btn-back-to-ar-2" type="button">В AR</button>
+            <button class="ui-btn danger" id="btn-admin-logout" type="button">Выйти</button>
+          </div>
+        </div>
+        <div id="admin-car-list"></div>
+        <button class="ui-btn" id="btn-new-car" type="button">+ Добавить автомобиль в базу</button>
+
+        <div class="admin-card" id="car-editor" hidden>
+          <h2 id="car-editor-title">Новый автомобиль</h2>
+          <input id="f-nickname" placeholder="Название / прозвище (Моя Octavia RS)" />
+          <input id="f-brand" placeholder="Марка (Skoda)" />
+          <input id="f-model" placeholder="Модель (Octavia)" />
+          <input id="f-year" type="number" placeholder="Год выпуска (2021)" />
+          <input id="f-plate" placeholder="Госномер (А123ВС 77) — для распознавания" />
+          <textarea id="f-desc" rows="2" placeholder="Общее описание автомобиля"></textarea>
+          <div class="btn-row">
+            <button class="ui-btn" id="btn-save-car" type="button">Сохранить</button>
+            <button class="ui-btn ghost" id="btn-cancel-car" type="button">Отмена</button>
+          </div>
+          <p id="car-form-msg" class="error-msg"></p>
+        </div>
+
+        <div class="admin-card" id="parts-editor" hidden>
+          <h2>Элементы автомобиля</h2>
+          <p class="muted">Эти данные отображаются при нажатии на выделенный белым неоном узел в AR.</p>
+          <div id="admin-parts-list"></div>
+          <button class="ui-btn ghost" id="btn-close-parts" type="button">Готово</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module">
+// ============================================================================
+// 0. DEEPLAB ЧЕРЕЗ ГЛОБАЛЬНЫЙ window.deeplab (UMD)
+// ============================================================================
+const DeepLabLib = window.deeplab;
+
+// ============================================================================
+// 1. БАЗА ДАННЫХ
+// ============================================================================
+const DB_KEY = 'auto_ar_cv_db_v9';
+const ADMIN_SESSION_KEY = 'auto_ar_admin_session_v9';
+const DEFAULT_ADMIN_PIN = '1234';
+
+const DEFAULT_PARTS = [
+  { key: 'hood', label: 'Капот и двигатель', data: { 'Двигатель': '2.0 TSI Stage 1 (290 л.с.)', 'Масло': '5W-40 Liqui Moly', 'Пробег': '48 500 км' } },
+  { key: 'roof', label: 'Крыша и стекло', data: { 'Кузов': 'Лифтбек, заводской окрас', 'Защита': 'Полиуретановая плёнка + керамика' } },
+  { key: 'headlight-left', label: 'Левая фара', data: { 'Оптика': 'Matrix LED AFS', 'Состояние': 'В бронеплёнке, без сколов' } },
+  { key: 'headlight-right', label: 'Правая фара', data: { 'Оптика': 'Matrix LED AFS', 'Состояние': 'В бронеплёнке, без сколов' } },
+  { key: 'grille', label: 'Бампер и решётка', data: { 'Обвес': 'RS Black Package', 'Радар': 'ACC Адаптивный круиз' } },
+  { key: 'wheel-left', label: 'Левое колесо', data: { 'Диски': 'R18 Vega Anthracite', 'Шины': 'Michelin Pilot Sport 5 225/45', 'Тормоза': '340 мм вентилируемые' } },
+  { key: 'wheel-right', label: 'Правое колесо', data: { 'Диски': 'R18 Vega Anthracite', 'Шины': 'Michelin Pilot Sport 5 225/45', 'Давление': '2.3 бар' } },
+  { key: 'bumper', label: 'Передний бампер', data: { 'Зона': 'Передняя часть кузова', 'Состояние': 'Контур определён' } }
+];
+
+const PART_POS = {
+  'hood':            { x: .50, y: .33 },
+  'headlight-left':  { x: .18, y: .49 },
+  'headlight-right': { x: .82, y: .49 },
+  'grille':          { x: .50, y: .51 },
+  'wheel-left':      { x: .18, y: .79 },
+  'wheel-right':     { x: .82, y: .79 },
+  'roof':            { x: .50, y: .16 },
+  'bumper':          { x: .50, y: .68 }
+};
+
+function loadDB() {
+  try {
+    const raw = localStorage.getItem(DB_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch (e) {}
+  const initial = {
+    cars: [{
+      id: 'car_demo_1',
+      nickname: 'Skoda Octavia RS',
+      brand: 'Skoda',
+      model: 'Octavia',
+      year: 2021,
+      plate: 'А123ВС 77',
+      description: 'Демо-автомобиль в базе. Наведите камеру на авто или госномер.',
+      parts: JSON.parse(JSON.stringify(DEFAULT_PARTS))
+    }]
+  };
+  localStorage.setItem(DB_KEY, JSON.stringify(initial));
+  return initial;
+}
+function saveDB() { localStorage.setItem(DB_KEY, JSON.stringify(db)); }
+
+let db = loadDB();
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+function showScreen(name) {
+  const scanner = $('scanner');
+  const login = $('screen-admin-login');
+  const admin = $('screen-admin');
+  scanner.style.display = name === 'ar' ? 'block' : 'none';
+  login.hidden = name !== 'admin-login';
+  admin.hidden = name !== 'admin';
+}
+
+// ============================================================================
+// 2. НОРМАЛИЗАЦИЯ НОМЕРА
+// ============================================================================
+function normalizePlate(str) {
+  const map = { 'А':'A','В':'B','Е':'E','К':'K','М':'M','Н':'H','О':'O','Р':'P','С':'C','Т':'T','У':'Y','Х':'X' };
+  return String(str || '').toUpperCase().replace(/[^A-ZА-Я0-9]/g, '')
+    .split('').map(ch => map[ch] || ch).join('');
+}
+function findCarByPlateText(ocrText) {
+  const norm = normalizePlate(ocrText);
+  if (norm.length < 4) return null;
+  for (const car of db.cars) {
+    const target = normalizePlate(car.plate);
+    if (!target) continue;
+    if (norm.includes(target) || target.includes(norm)) return car;
+  }
+  return null;
+}
+
+// ============================================================================
+// 3. КОМПЬЮТЕРНОЕ ЗРЕНИЕ
+// ============================================================================
+const camera = $('camera');
+const overlay = $('overlay');
+const context = overlay.getContext('2d');
+const scanner = $('scanner');
+const statusPill = $('status-pill');
+const statusLabel = $('status-label');
+const statusDot = $('status-dot');
+const toggleCameraButton = $('toggle-camera');
+const permissionPanel = $('permission-panel');
+const permissionButton = $('permission-button');
+const permissionError = $('permission-error');
+const vehicleCard = $('vehicle-card');
+const detailCard = $('detail-card');
+const detailTitle = $('detail-title');
+const detailLines = $('detail-lines');
+const confidenceLabel = $('confidence');
+const progressBar = $('progress-bar');
+
+let stream = null;
+let deeplabModel = null;
+let currentMask = null;
+let carClassIndex = 7;
+let ocrWorker = null;
+let ocrBusy = false;
+let lastOcrTime = 0;
+let detectionTimer = 0;
+let animationFrame = 0;
+let targetBox = null;
+let smoothBox = null;
+let lastDetection = null;
+let selectedPartKey = null;
+let activeCar = db.cars[0] || null;
+let cameraIsActive = false;
+let isDetecting = false;
+let clickableZones = [];
+
+const cropCanvas = document.createElement('canvas');
+const cropCtx = cropCanvas.getContext('2d');
+
+function setStatus(text, type = '') {
+  statusLabel.textContent = text;
+  statusPill.className = `status-pill ${type}`.trim();
+  statusDot.className = `status-dot ${type}`.trim();
+}
+
+function resizeCanvas() {
+  overlay.width = window.innerWidth;
+  overlay.height = window.innerHeight;
+}
+
+function mapVideoBoxToScreen(box) {
+  const videoWidth = camera.videoWidth || 1280;
+  const videoHeight = camera.videoHeight || 720;
+  const screenWidth = overlay.width;
+  const screenHeight = overlay.height;
+  const scale = Math.max(screenWidth / videoWidth, screenHeight / videoHeight);
+  const offsetX = (screenWidth - videoWidth * scale) / 2;
+  const offsetY = (screenHeight - videoHeight * scale) / 2;
+  return {
+    x: box[0] * scale + offsetX,
+    y: box[1] * scale + offsetY,
+    w: box[2] * scale,
+    h: box[3] * scale
+  };
+}
+
+function getBox() {
+  if (targetBox) return targetBox;
+  const w = Math.min(overlay.width * .68, 560);
+  const h = w * .61;
+  return { x: (overlay.width - w) / 2, y: overlay.height * .23, w, h };
+}
+
+function pointFor(box, key) {
+  const pos = PART_POS[key];
+  if (!pos) return null;
+  return { x: box.x + box.w * pos.x, y: box.y + box.h * pos.y };
+}
+
+// ============================================================================
+// 4. ЗАГРУЗКА МОДЕЛЕЙ + АВТООПРЕДЕЛЕНИЕ КЛАССА CAR
+// ============================================================================
+async function loadModel() {
+  if (deeplabModel) return;
+  if (!DeepLabLib) {
+    setStatus('DeepLab не загружен (CDN?)', '');
+    console.error('window.deeplab is undefined');
+    return;
+  }
+  setStatus('Загружаю модель сегментации', 'active');
+  try {
+    deeplabModel = await DeepLabLib.load({ base: 'pascal', quantizationBytes: 2 });
+
+    try {
+      if (DeepLabLib.getLabels) {
+        const labels = DeepLabLib.getLabels('pascal');
+        const idx = labels.indexOf('car');
+        if (idx !== -1) {
+          carClassIndex = idx;
+          console.log('car index from labels:', carClassIndex, 'label:', labels[idx]);
+        }
+      }
+    } catch (e) {
+      console.warn('getLabels недоступен, используем fallback 7');
+    }
+
+    setStatus(`Модель готова (car=${carClassIndex})`, 'active');
+  } catch (e) {
+    setStatus('Модель сегментации недоступна', '');
+    console.error('loadModel error:', e);
+  }
+}
+
+function extractCarMask(mapData, w, h) {
+  const mask = new Uint8Array(w * h);
+  let hasCar = false;
+  let count = 0;
+  for (let i = 0; i < mapData.length; i++) {
+    if (mapData[i] === carClassIndex) {
+      mask[i] = 1;
+      hasCar = true;
+      count++;
+    }
+  }
+  if (hasCar) {
+    console.log(`Маска car: ${count} пикселей из ${w*h}`);
+  }
+  return hasCar ? mask : null;
+}
+
+function maskToBox(mask, w, h) {
+  let minX = w, minY = h, maxX = 0, maxY = 0, count = 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (mask[y * w + x]) {
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+        count++;
+      }
+    }
+  }
+  if (count < 50) return null;
+  return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+}
+
+async function initOCR() {
+  if (ocrWorker || !window.Tesseract) return;
+  try {
+    ocrWorker = await Tesseract.createWorker('eng+rus');
+    await ocrWorker.setParameters({
+      tessedit_char_whitelist: 'ABCEHKMOPTXYАВЕКМНОРСТУХ0123456789'
+    });
+  } catch (e) {}
+}
+
+async function runPlateOCR(videoBbox) {
+  if (!ocrWorker || ocrBusy) return;
+  ocrBusy = true;
+  lastOcrTime = performance.now();
+  try {
+    const [vx, vy, vw, vh] = videoBbox;
+    const sx = Math.max(0, vx + vw * 0.12);
+    const sy = Math.max(0, vy + vh * 0.5);
+    const sw = Math.min(camera.videoWidth - sx, vw * 0.76);
+    const sh = Math.min(camera.videoHeight - sy, vh * 0.45);
+    if (sw > 40 && sh > 20) {
+      cropCanvas.width = Math.round(sw);
+      cropCanvas.height = Math.round(sh);
+      cropCtx.filter = 'grayscale(100%) contrast(180%)';
+      cropCtx.drawImage(camera, sx, sy, sw, sh, 0, 0, cropCanvas.width, cropCanvas.height);
+      const { data: { text } } = await ocrWorker.recognize(cropCanvas);
+      const matched = findCarByPlateText(text);
+      if (matched && (!activeCar || activeCar.id !== matched.id)) {
+        setActiveCar(matched, true);
+      }
+    }
+  } catch (e) {}
+  ocrBusy = false;
+}
+
+async function detectVehicle() {
+  if (!cameraIsActive || !deeplabModel || isDetecting || camera.readyState < 2) return;
+  isDetecting = true;
+  try {
+    const rawMap = await deeplabModel.predict(camera);
+    const mapData = rawMap.dataSync();
+    const [h, w] = rawMap.shape;
+    rawMap.dispose();
+
+    if (window.__debugDeepLab) {
+      const unique = [...new Set(mapData)];
+      console.log('Уникальные метки:', unique);
+    }
+
+    const mask = extractCarMask(mapData, w, h);
+    if (mask) {
+      const box = maskToBox(mask, w, h);
+      if (box) {
+        currentMask = { mask, w, h };
+        targetBox = mapVideoBoxToScreen([box.x, box.y, box.w, box.h]);
+        lastDetection = performance.now();
+        updateDetectedUI(0.9);
+        if (performance.now() - lastOcrTime > 1600) {
+          runPlateOCR([box.x, box.y, box.w, box.h]);
+        }
+      }
+    } else if (lastDetection && performance.now() - lastDetection > 1200) {
+      targetBox = null;
+      currentMask = null;
+      clearDetection();
+    }
+  } catch (e) {
+    console.error('detectVehicle error:', e);
+    setStatus('Ошибка сегментации', '');
+  } finally {
+    isDetecting = false;
+  }
+}
+
+function smoothDetection() {
+  if (targetBox) {
+    if (!smoothBox) smoothBox = { ...targetBox };
+    const ease = .2;
+    Object.keys(targetBox).forEach(key => { smoothBox[key] += (targetBox[key] - smoothBox[key]) * ease; });
+  } else if (smoothBox) {
+    smoothBox = null;
+  }
+}
+
+function detectionLoop() {
+  smoothDetection();
+  detectVehicle();
+  detectionTimer = window.setTimeout(detectionLoop, 180);
+}
+
+function updateDetectedUI(score) {
+  const percentage = Math.round(score * 100);
+  scanner.classList.add('is-detected');
+  vehicleCard.hidden = false;
+  setStatus('Автомобиль в кадре', 'active');
+  confidenceLabel.textContent = `${percentage}%`;
+  $('vehicle-score').textContent = `${percentage}%`;
+  progressBar.style.width = `${Math.max(18, percentage)}%`;
+  if (activeCar) {
+    $('vehicle-name').textContent = activeCar.nickname || `${activeCar.brand} ${activeCar.model}`;
+    $('vehicle-subtitle').textContent = activeCar.description || 'Контур стабилизирован. Нажмите на точку детали.';
+    $('vehicle-plate').textContent = activeCar.plate || '—';
+  }
+}
+
+function clearDetection() {
+  currentMask = null;
+  scanner.classList.remove('is-detected');
+  vehicleCard.hidden = true;
+  selectedPartKey = null;
+  detailCard.hidden = true;
+  confidenceLabel.textContent = '--';
+  progressBar.style.width = '18%';
+  if (cameraIsActive) setStatus('Ищу автомобиль', 'active');
+}
+
+// ============================================================================
+// 5. ОТРИСОВКА КОНТУРА ПО МАСКЕ + 3D-ЭФФЕКТ
+// ============================================================================
+function drawGlowPath(points, color, width, blur, dash = []) {
+  context.save();
+  context.beginPath();
+  points.forEach((p, i) => i ? context.lineTo(p.x, p.y) : context.moveTo(p.x, p.y));
+  context.closePath();
+  context.setLineDash(dash);
+  context.lineWidth = width;
+  context.strokeStyle = color;
+  context.shadowColor = color;
+  context.shadowBlur = blur;
+  context.stroke();
+  context.restore();
+}
+
+function drawMaskContour(maskData, time) {
+  const { mask, w, h } = maskData;
+  const scaleX = overlay.width / w;
+  const scaleY = overlay.height / h;
+  const pulse = .82 + Math.sin(time / 460) * .15;
+
+  context.save();
+  context.fillStyle = `rgba(255,255,255,${pulse})`;
+  context.shadowColor = '#bcecff';
+  context.shadowBlur = 14;
+
+  const step = 2;
+  for (let y = 1; y < h - 1; y += step) {
+    for (let x = 1; x < w - 1; x += step) {
+      const idx = y * w + x;
+      if (!mask[idx]) continue;
+      const isEdge = !mask[idx - 1] || !mask[idx + 1] || !mask[idx - w] || !mask[idx + w];
+      if (isEdge) {
+        context.fillRect(x * scaleX, y * scaleY, 2.5, 2.5);
+      }
+    }
+  }
+  context.restore();
+
+  const scanY = (time / 2600 % 1) * overlay.height;
+  const scanGradient = context.createLinearGradient(0, scanY - 12, 0, scanY + 12);
+  scanGradient.addColorStop(0, 'rgba(188,236,255,0)');
+  scanGradient.addColorStop(.5, 'rgba(188,236,255,.75)');
+  scanGradient.addColorStop(1, 'rgba(188,236,255,0)');
+  context.fillStyle = scanGradient;
+  context.fillRect(0, scanY - 12, overlay.width, 24);
+
+  clickableZones = [];
+  const parts = activeCar?.parts || DEFAULT_PARTS;
+  parts.forEach(part => {
+    const pos = PART_POS[part.key];
+    if (!pos || !smoothBox) return;
+    const point = pointFor(smoothBox, part.key);
+    if (!point) return;
+    const isSelected = selectedPartKey === part.key;
+    const radius = isSelected ? 9 : 5;
+    clickableZones.push({ key: part.key, x: point.x, y: point.y, r: 34 });
+
+    context.save();
+    context.beginPath();
+    context.arc(point.x, point.y, radius + 10 + Math.sin(time / 270 + pos.x * 4) * 2, 0, Math.PI * 2);
+    context.strokeStyle = isSelected ? 'rgba(255,255,255,.8)' : 'rgba(188,236,255,.34)';
+    context.lineWidth = 1;
+    context.stroke();
+    context.beginPath();
+    context.arc(point.x, point.y, radius, 0, Math.PI * 2);
+    context.fillStyle = isSelected ? '#ffffff' : '#c5efff';
+    context.shadowColor = '#bcecff';
+    context.shadowBlur = isSelected ? 18 : 10;
+    context.fill();
+    context.restore();
+  });
+}
+
+function drawContour(box, time) {
+  if (currentMask) {
+    drawMaskContour(currentMask, time);
+    return;
+  }
+  const { x, y, w, h } = box;
+  const pulse = .82 + Math.sin(time / 460) * .15;
+  const depth = Math.max(7, Math.min(16, w * .025));
+  const points = [
+    { x: x + w * .06, y: y + h * .74 },
+    { x: x + w * .08, y: y + h * .48 },
+    { x: x + w * .23, y: y + h * .34 },
+    { x: x + w * .34, y: y + h * .11 },
+    { x: x + w * .66, y: y + h * .11 },
+    { x: x + w * .77, y: y + h * .34 },
+    { x: x + w * .92, y: y + h * .48 },
+    { x: x + w * .94, y: y + h * .74 },
+    { x: x + w * .84, y: y + h * .91 },
+    { x: x + w * .68, y: y + h * .9 },
+    { x: x + w * .6, y: y + h * .83 },
+    { x: x + w * .4, y: y + h * .83 },
+    { x: x + w * .32, y: y + h * .9 },
+    { x: x + w * .16, y: y + h * .91 }
+  ];
+  const depthPoints = points.map(p => ({ x: p.x + depth, y: p.y - depth * .42 }));
+  const gradient = context.createLinearGradient(x, y, x + w, y + h);
+  gradient.addColorStop(0, `rgba(255,255,255,${pulse})`);
+  gradient.addColorStop(.5, 'rgba(188,236,255,.98)');
+  gradient.addColorStop(1, `rgba(255,255,255,${pulse})`);
+
+  drawGlowPath(depthPoints, 'rgba(114,213,255,.6)', 1.4, 10, [5, 7]);
+  drawGlowPath(points, gradient, 2.2, 19);
+  drawGlowPath(points, 'rgba(255,255,255,.94)', .8, 7, [14, 8]);
+
+  context.save();
+  context.strokeStyle = 'rgba(206,241,255,.56)';
+  context.lineWidth = 1;
+  context.setLineDash([4, 8]);
+  context.beginPath();
+  context.moveTo(x + w * .24, y + h * .39);
+  context.lineTo(x + w * .76, y + h * .39);
+  context.moveTo(x + w * .5, y + h * .13);
+  context.lineTo(x + w * .5, y + h * .79);
+  context.stroke();
+  context.restore();
+
+  clickableZones = [];
+  const parts = activeCar?.parts || DEFAULT_PARTS;
+  parts.forEach(part => {
+    const pos = PART_POS[part.key];
+    if (!pos) return;
+    const point = pointFor(box, part.key);
+    if (!point) return;
+    const isSelected = selectedPartKey === part.key;
+    const radius = isSelected ? 9 : 5;
+    clickableZones.push({ key: part.key, x: point.x, y: point.y, r: 34 });
+    context.save();
+    context.beginPath();
+    context.arc(point.x, point.y, radius + 10 + Math.sin(time / 270 + pos.x * 4) * 2, 0, Math.PI * 2);
+    context.strokeStyle = isSelected ? 'rgba(255,255,255,.8)' : 'rgba(188,236,255,.34)';
+    context.lineWidth = 1;
+    context.stroke();
+    context.beginPath();
+    context.arc(point.x, point.y, radius, 0, Math.PI * 2);
+    context.fillStyle = isSelected ? '#ffffff' : '#c5efff';
+    context.shadowColor = '#bcecff';
+    context.shadowBlur = isSelected ? 18 : 10;
+    context.fill();
+    context.restore();
+  });
+
+  const scanY = y + ((time / 2600) % 1) * h;
+  const scanGradient = context.createLinearGradient(x, scanY - 12, x, scanY + 12);
+  scanGradient.addColorStop(0, 'rgba(188,236,255,0)');
+  scanGradient.addColorStop(.5, 'rgba(188,236,255,.7)');
+  scanGradient.addColorStop(1, 'rgba(188,236,255,0)');
+  context.fillStyle = scanGradient;
+  context.fillRect(x - 12, scanY - 12, w + 24, 24);
+}
+
+function drawReticle(time) {
+  const box = getBox();
+  const size = Math.min(30, box.w * .08);
+  context.save();
+  context.strokeStyle = `rgba(214,242,255,${.45 + Math.sin(time / 500) * .12})`;
+  context.shadowColor = '#bcecff';
+  context.shadowBlur = 13;
+  context.lineWidth = 1.5;
+  [[box.x, box.y, 1, 1], [box.x + box.w, box.y, -1, 1], [box.x, box.y + box.h, 1, -1], [box.x + box.w, box.y + box.h, -1, -1]].forEach(([px, py, dx, dy]) => {
+    context.beginPath();
+    context.moveTo(px, py + size * dy);
+    context.lineTo(px, py);
+    context.lineTo(px + size * dx, py);
+    context.stroke();
+  });
+  context.restore();
+}
+
+function drawFrame(time) {
+  const scannerVisible = $('scanner').style.display !== 'none' && $('screen-admin-login').hidden && $('screen-admin').hidden;
+  if (!scannerVisible) {
+    animationFrame = requestAnimationFrame(drawFrame);
+    return;
+  }
+  context.clearRect(0, 0, overlay.width, overlay.height);
+  if (smoothBox) drawContour(smoothBox, time);
+  else drawReticle(time);
+  animationFrame = requestAnimationFrame(drawFrame);
+}
+
+// ============================================================================
+// 6. ТАПЫ ПО ДЕТАЛЯМ
+// ============================================================================
+function detectPartAt(x, y) {
+  if (!smoothBox) return null;
+  let closest = null;
+  for (const z of clickableZones) {
+    const d = Math.hypot(z.x - x, z.y - y);
+    if (d <= z.r && (!closest || d < closest.d)) closest = { ...z, d };
+  }
+  return closest?.key || null;
+}
+
+overlay.addEventListener('pointerup', (event) => {
+  const rect = overlay.getBoundingClientRect();
+  const key = detectPartAt(event.clientX - rect.left, event.clientY - rect.top);
+  if (key) openPart(key);
+});
+
+function openPart(partKey) {
+  const parts = activeCar?.parts || DEFAULT_PARTS;
+  const found = parts.find(p => p.key === partKey);
+  if (!found) return;
+  selectedPartKey = partKey;
+  detailTitle.textContent = found.label;
+  detailLines.innerHTML = Object.entries(found.data || {}).map(([k, v]) =>
+    `<div class="detail-line"><span>${esc(k)}</span><strong>${esc(v)}</strong></div>`
+  ).join('');
+  detailCard.hidden = false;
+}
+
+$('close-detail').addEventListener('click', () => {
+  selectedPartKey = null;
+  detailCard.hidden = true;
+});
+
+// ============================================================================
+// 7. КАМЕРА — МАКСИМАЛЬНО ПРОСТОЙ ЗАПУСК
+// ============================================================================
+async function startCamera() {
+  permissionError.textContent = '';
+  if (!navigator.mediaDevices?.getUserMedia) {
+    permissionPanel.hidden = false;
+    permissionError.textContent = 'Браузер не поддерживает камеру. Нужен HTTPS и современный браузер.';
+    setStatus('Камера недоступна');
+    return;
+  }
+  try {
+    // Самый совместимый вариант — video: true
+    stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+  } catch (e1) {
+    console.warn('getUserMedia video:true failed:', e1);
+    try {
+      // Пробуем с facingMode
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment' },
+        audio: false
+      });
+    } catch (e2) {
+      console.error('getUserMedia failed completely:', e2);
+      permissionPanel.hidden = false;
+      permissionError.textContent = e2.message || 'Не удалось получить доступ к камере.';
+      setStatus('Ошибка камеры');
+      return;
+    }
+  }
+
+  try {
+    camera.srcObject = stream;
+    await camera.play();
+  } catch (e3) {
+    console.error('camera.play() failed:', e3);
+    permissionPanel.hidden = false;
+    permissionError.textContent = 'Не удалось запустить видео: ' + (e3.message || e3.name);
+    setStatus('Ошибка видео');
+    return;
+  }
+
+  cameraIsActive = true;
+  permissionPanel.hidden = true;
+  setStatus('Ищу автомобиль', 'active');
+
+  loadModel().catch(e => console.error('loadModel error:', e));
+  initOCR();
+  detectionLoop();
+}
+
+function stopCamera() {
+  stream?.getTracks().forEach(track => track.stop());
+  stream = null;
+  camera.srcObject = null;
+  cameraIsActive = false;
+  targetBox = null;
+  smoothBox = null;
+  currentMask = null;
+  window.clearTimeout(detectionTimer);
+  clearDetection();
+  setStatus('Камера выключена');
+}
+
+function resetScan() {
+  targetBox = null;
+  lastDetection = null;
+  selectedPartKey = null;
+  currentMask = null;
+  detailCard.hidden = true;
+  clearDetection();
+  setStatus(cameraIsActive ? 'Ищу автомобиль' : 'Готов к сканированию', cameraIsActive ? 'active' : '');
+}
+
+toggleCameraButton.addEventListener('click', () => cameraIsActive ? stopCamera() : startCamera());
+permissionButton.addEventListener('click', startCamera);
+$('reset-scan').addEventListener('click', resetScan);
+window.addEventListener('resize', resizeCanvas);
+
+// ============================================================================
+// 8. ЧИПЫ НОМЕРОВ + ВЫБОР АКТИВНОГО АВТО
+// ============================================================================
+function renderPlateChips() {
+  const bar = $('plate-bar');
+  bar.innerHTML = '';
+  for (const car of db.cars) {
+    const chip = document.createElement('button');
+    chip.className = 'plate-chip' + (activeCar && activeCar.id === car.id ? ' active' : '');
+    chip.textContent = car.plate || car.nickname || 'Авто';
+    chip.onclick = () => setActiveCar(car, false);
+    bar.appendChild(chip);
+  }
+}
+
+function setActiveCar(car, detectedByOcr) {
+  activeCar = car;
+  $('vehicle-name').textContent = car.nickname || `${car.brand} ${car.model}`;
+  $('vehicle-subtitle').textContent = car.description || 'Контур стабилизирован. Нажмите на точку детали.';
+  $('vehicle-plate').textContent = car.plate || '—';
+  if (detectedByOcr) setStatus(`Распознан номер: ${car.plate}`, 'active');
+  if (selectedPartKey) openPart(selectedPartKey);
+  renderPlateChips();
+}
+
+// ============================================================================
+// 9. АДМИНКА
+// ============================================================================
+let editingCarId = null;
+
+function isAdminLoggedIn() { return Boolean(localStorage.getItem(ADMIN_SESSION_KEY)); }
+
+$('btn-open-admin').onclick = () => {
+  if (isAdminLoggedIn()) openAdminPanel();
+  else { $('login-msg').textContent = ''; showScreen('admin-login'); }
+};
+$('btn-back-to-ar-1').onclick = () => showScreen('ar');
+$('btn-back-to-ar-2').onclick = () => {
+  renderPlateChips();
+  if (activeCar) setActiveCar(activeCar, false);
+  showScreen('ar');
+};
+$('btn-admin-login').onclick = () => {
+  const email = $('admin-email').value.trim() || 'admin@auto.ru';
+  const pin = $('admin-pin').value.trim();
+  if (pin !== DEFAULT_ADMIN_PIN) {
+    $('login-msg').textContent = 'Неверный PIN-код (по умолчанию: 1234).';
+    return;
+  }
+  localStorage.setItem(ADMIN_SESSION_KEY, email);
+  openAdminPanel();
+};
+$('btn-admin-logout').onclick = () => {
+  localStorage.removeItem(ADMIN_SESSION_KEY);
+  showScreen('ar');
+};
+
+function openAdminPanel() {
+  $('admin-user-label').textContent = localStorage.getItem(ADMIN_SESSION_KEY) || '';
+  $('car-editor').hidden = true;
+  $('parts-editor').hidden = true;
+  renderAdminCars();
+  showScreen('admin');
+}
+
+function renderAdminCars() {
+  const list = $('admin-car-list');
+  list.innerHTML = '';
+  if (!db.cars.length) {
+    list.innerHTML = '<p class="muted">В базе пока нет автомобилей.</p>';
+    return;
+  }
+  for (const car of db.cars) {
+    const card = document.createElement('div');
+    card.className = 'admin-card';
+    card.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+        <div>
+          <b>${esc(car.nickname || 'Без названия')}</b>
+          <div class="muted">${esc(car.brand)} ${esc(car.model)} ${car.year ? '(' + car.year + ')' : ''}</div>
+        </div>
+        <span style="background:#fff;color:#000;font-weight:800;font-size:12px;padding:3px 8px;border-radius:6px;border:1.5px solid #111;letter-spacing:.5px;white-space:nowrap">${esc(car.plate)}</span>
+      </div>
+      ${car.description ? `<div class="muted" style="margin-top:6px">${esc(car.description)}</div>` : ''}
+    `;
+    const row = document.createElement('div');
+    row.className = 'btn-row';
+    const btnEdit = document.createElement('button');
+    btnEdit.className = 'ui-btn ghost'; btnEdit.textContent = 'Данные авто';
+    btnEdit.onclick = () => openCarEditor(car);
+    const btnParts = document.createElement('button');
+    btnParts.className = 'ui-btn ghost'; btnParts.textContent = 'Элементы';
+    btnParts.onclick = () => openPartsEditor(car.id);
+    const btnDel = document.createElement('button');
+    btnDel.className = 'ui-btn danger'; btnDel.textContent = 'Удалить';
+    btnDel.onclick = () => {
+      db.cars = db.cars.filter(c => c.id !== car.id);
+      if (activeCar && activeCar.id === car.id) activeCar = db.cars[0] || null;
+      saveDB(); renderAdminCars();
+    };
+    row.append(btnEdit, btnParts, btnDel);
+    card.appendChild(row);
+    list.appendChild(card);
+  }
+}
+
+$('btn-new-car').onclick = () => openCarEditor(null);
+
+function openCarEditor(car) {
+  editingCarId = car ? car.id : null;
+  $('car-editor-title').textContent = car ? 'Редактировать авто' : 'Новый автомобиль';
+  $('f-nickname').value = car?.nickname || '';
+  $('f-brand').value = car?.brand || '';
+  $('f-model').value = car?.model || '';
+  $('f-year').value = car?.year || '';
+  $('f-plate').value = car?.plate || '';
+  $('f-desc').value = car?.description || '';
+  $('car-form-msg').textContent = '';
+  $('parts-editor').hidden = true;
+  $('car-editor').hidden = false;
+}
+
+$('btn-cancel-car').onclick = () => { $('car-editor').hidden = true; };
+
+$('btn-save-car').onclick = () => {
+  const plate = $('f-plate').value.trim().toUpperCase();
+  if (!plate) { $('car-form-msg').textContent = 'Укажите госномер для распознавания.'; return; }
+  const payload = {
+    nickname: $('f-nickname').value.trim(),
+    brand: $('f-brand').value.trim(),
+    model: $('f-model').value.trim(),
+    year: parseInt($('f-year').value, 10) || '',
+    plate,
+    description: $('f-desc').value.trim()
+  };
+  if (editingCarId) {
+    const idx = db.cars.findIndex(c => c.id === editingCarId);
+    if (idx !== -1) {
+      db.cars[idx] = { ...db.cars[idx], ...payload };
+      if (activeCar && activeCar.id === editingCarId) activeCar = db.cars[idx];
+    }
+  } else {
+    const newCar = { id: 'car_' + Date.now(), ...payload, parts: JSON.parse(JSON.stringify(DEFAULT_PARTS)) };
+    db.cars.unshift(newCar);
+    activeCar = newCar;
+  }
+  saveDB();
+  $('car-editor').hidden = true;
+  renderAdminCars();
+};
+
+function openPartsEditor(carId) {
+  const car = db.cars.find(c => c.id === carId);
+  if (!car) return;
+  if (!car.parts) car.parts = JSON.parse(JSON.stringify(DEFAULT_PARTS));
+  $('car-editor').hidden = true;
+  $('parts-editor').hidden = false;
+  const container = $('admin-parts-list');
+  container.innerHTML = '';
+  car.parts.forEach(part => {
+    const box = document.createElement('div');
+    box.style.marginBottom = '12px';
+    box.innerHTML = `<div style="font-weight:600;font-size:14px;margin-bottom:4px">${esc(part.label)}</div>`;
+    const ta = document.createElement('textarea');
+    ta.rows = 3;
+    ta.style.fontFamily = 'monospace';
+    ta.style.fontSize = '12px';
+    ta.value = JSON.stringify(part.data, null, 2);
+    const msg = document.createElement('div');
+    msg.className = 'muted';
+    const btn = document.createElement('button');
+    btn.className = 'ui-btn ghost';
+    btn.style.padding = '8px';
+    btn.textContent = 'Сохранить элемент';
+    ta.oninput = () => {
+      try {
+        JSON.parse(ta.value);
+        ta.style.borderColor = '#262d3d';
+        msg.textContent = '';
+        btn.disabled = false;
+      } catch (e) {
+        ta.style.borderColor = 'var(--danger)';
+        msg.style.color = 'var(--danger)';
+        msg.textContent = 'Ошибка JSON: ' + e.message;
+        btn.disabled = true;
+      }
+    };
+    btn.onclick = () => {
+      part.data = JSON.parse(ta.value);
+      saveDB();
+      msg.style.color = 'var(--ok)';
+      msg.textContent = 'Сохранено';
+    };
+    box.append(ta, msg, btn);
+    container.appendChild(box);
+  });
+}
+
+$('btn-close-parts').onclick = () => { $('parts-editor').hidden = true; };
+
+// ============================================================================
+// 10. СТАРТ + АВТОЗАПУСК КАМЕРЫ
+// ============================================================================
+resizeCanvas();
+drawFrame(performance.now());
+renderPlateChips();
+if (activeCar) setActiveCar(activeCar, false);
+setStatus('Готов к сканированию');
+
+window.__debugDeepLab = false;
+
+// Автозапуск камеры (если браузер разрешает)
+setTimeout(() => {
+  if (!cameraIsActive) {
+    startCamera();
+  }
+}, 600);
+  </script>
+</body>
+</html>
